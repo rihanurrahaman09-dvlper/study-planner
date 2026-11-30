@@ -236,7 +236,34 @@ export default function App() {
     );
   };
 
-  const handleScheduleAi = async (instruction: string) => {
+  const parseApiResponse = async <T,>(response: Response, fallbackError: string): Promise<T> => {
+    const rawText = await response.text();
+    let parsed: (T & { error?: string }) | null = null;
+    try {
+      if (rawText.trim()) {
+        parsed = JSON.parse(rawText) as T & { error?: string };
+      }
+    } catch {
+      parsed = null;
+    }
+
+    if (!response.ok) {
+      if (parsed?.error) {
+        throw new Error(parsed.error);
+      }
+      throw new Error(
+        `AI server unavailable (HTTP ${response.status}). Please try again or use Quick Parse.`
+      );
+    }
+
+    if (!parsed) {
+      throw new Error(fallbackError);
+    }
+
+    return parsed;
+  };
+
+  const handleScheduleAi = async (instruction: string): Promise<boolean> => {
     setIsParsing(true);
     setParseError(null);
     setLastCreatedNotice(null);
@@ -250,13 +277,15 @@ export default function App() {
           timezoneOffsetMinutes: -new Date().getTimezoneOffset(),
         }),
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'Could not parse instruction with AI.');
-      }
-      commitParsedSchedule(data as ParsedScheduleResult);
+      const data = await parseApiResponse<ParsedScheduleResult>(
+        response,
+        'AI response was not valid JSON. Please try Quick Parse.'
+      );
+      commitParsedSchedule(data);
+      return true;
     } catch (err: unknown) {
       setParseError(err instanceof Error ? err.message : 'AI scheduling failed.');
+      return false;
     } finally {
       setIsParsing(false);
     }
@@ -293,10 +322,9 @@ export default function App() {
           todayYmd: formatLocalDateYMD(new Date()),
         }),
       });
-      const data = await response.json();
-      if (!response.ok) {
-        throw new Error(data.error || 'AI breakdown failed.');
-      }
+      const data = await parseApiResponse<{
+        subtasks?: Array<{ title: string; targetDate: string }>;
+      }>(response, 'AI breakdown response was invalid. Try Local Breakdown.');
       const steps = Array.isArray(data.subtasks) ? data.subtasks : [];
       setState((prev) => ({
         ...prev,
@@ -304,7 +332,7 @@ export default function App() {
           t.id === taskId
             ? {
                 ...t,
-                subtasks: steps.map((s: { title: string; targetDate: string }, idx: number) => ({
+                subtasks: steps.map((s, idx) => ({
                   id: `sub-${Date.now()}-${idx}`,
                   title: s.title,
                   targetDate: s.targetDate || t.targetCompletionDate,

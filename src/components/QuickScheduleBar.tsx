@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { CalendarCheck2, Loader2, Mic, MicOff, Send } from 'lucide-react';
 
 interface QuickScheduleBarProps {
-  onScheduleAi: (instruction: string) => Promise<void>;
+  onScheduleAi: (instruction: string) => Promise<boolean>;
   onScheduleLocal: (instruction: string) => void;
   isParsing: boolean;
   parseError: string | null;
@@ -45,8 +45,10 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || isParsing) return;
-    await onScheduleAi(input.trim());
-    setInput('');
+    const ok = await onScheduleAi(input.trim());
+    if (ok) {
+      setInput('');
+    }
   };
 
   const handleLocalSchedule = () => {
@@ -217,7 +219,7 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
                   onClick={handleLocalSchedule}
                   className="px-3 py-1 text-xs font-medium bg-white border border-red-300 text-red-800 rounded-lg hover:bg-red-100 whitespace-nowrap"
                 >
-                  Use Local Rule Parser
+                  Run Quick Parse
                 </button>
               )}
               <button

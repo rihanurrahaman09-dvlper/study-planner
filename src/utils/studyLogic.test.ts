@@ -209,3 +209,46 @@ test('notifyElectronAlarm handles missing window safely and forwards IPC when wi
     }
   }
 });
+
+test('parseNaturalLanguageSchedule handles relative offsets, reminder-first phrasing, Month/Day, a.m./p.m., rollover, and daily', () => {
+  // Monday Nov 30, 2026 at 13:55
+  const ref = new Date(2026, 10, 30, 13, 55, 0);
+
+  // 1. Relative offset
+  const rel = parseNaturalLanguageSchedule('Remind me in 5 minutes to check Biology culture', ref);
+  assert.equal(rel.subjectName, 'Biology');
+  assert.equal(rel.title, 'Check Biology culture');
+  assert.equal(rel.dueDate, '2026-11-30');
+  assert.equal(rel.checkpoints.length, 1);
+  assert.equal(new Date(rel.checkpoints[0].scheduledAt).getTime(), ref.getTime() + 5 * 60_000);
+
+  // 2. Reminder-first phrasing
+  const rf = parseNaturalLanguageSchedule('Remind me on Friday at 5 PM to submit my Physics lab', ref);
+  assert.equal(rf.subjectName, 'Physics');
+  assert.equal(rf.title, 'Submit my Physics lab');
+  assert.equal(rf.dueDate, '2026-12-04');
+  assert.equal(rf.checkpoints.length, 1);
+  assert.equal(new Date(rf.checkpoints[0].scheduledAt).getHours(), 17);
+
+  // 3. Month Day + a.m./p.m.
+  const md = parseNaturalLanguageSchedule(
+    'Chemistry report due Dec 5, remind me on Dec 3 and Dec 4 at 10 a.m. and 6 p.m.',
+    ref
+  );
+  assert.equal(md.subjectName, 'Chemistry');
+  assert.equal(md.dueDate, '2026-12-05');
+  assert.equal(md.checkpoints.length, 4);
+
+  // 4. Past-time rollover when no date given (9 AM has passed at 13:55 -> tomorrow 9 AM)
+  const rollover = parseNaturalLanguageSchedule('Remind me at 9 AM to revise math', ref);
+  assert.equal(rollover.subjectName, 'Mathematics');
+  assert.equal(rollover.dueDate, '2026-12-01');
+  assert.equal(new Date(rollover.checkpoints[0].scheduledAt).getDate(), 1);
+  assert.equal(new Date(rollover.checkpoints[0].scheduledAt).getHours(), 9);
+
+  // 5. Daily until Friday
+  const daily = parseNaturalLanguageSchedule('Calculus exam due Friday, remind me every day at 8 PM', ref);
+  assert.equal(daily.subjectName, 'Mathematics');
+  assert.equal(daily.dueDate, '2026-12-04');
+  assert.equal(daily.checkpoints.length, 5); // Mon Nov 30 through Fri Dec 4
+});
