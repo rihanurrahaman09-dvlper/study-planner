@@ -1,6 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CalendarCheck2, Loader2, Mic, MicOff, Send } from 'lucide-react';
+import { CalendarCheck2, Loader2, Send } from 'lucide-react';
 
 interface QuickScheduleBarProps {
   onScheduleAi: (instruction: string) => Promise<boolean>;
@@ -14,78 +14,6 @@ interface QuickScheduleBarProps {
 const EXAMPLE_PROMPT =
   'I have a Biology practical next Sunday and need to finish it by Saturday, so remind me on Friday and Saturday at 10 AM, 6 PM, and 10 PM.';
 
-type VoiceMode = 'idle' | 'recording' | 'transcribing';
-
-interface VoiceErrorDetail {
-  name: string;
-  message: string;
-}
-
-function normalizeErrorDetail(err: unknown, fallbackName = 'MicrophoneError'): VoiceErrorDetail {
-  if (err instanceof DOMException || err instanceof Error) {
-    let message = err.message || 'An unexpected microphone error occurred.';
-    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-      message =
-        'Microphone permission was denied. In Electron or your browser, please grant microphone permissions in system privacy settings or restart the app.';
-    } else if (err.name === 'NotFoundError' || err.name === 'DevicesNotFoundError') {
-      message = 'No microphone input device was detected on your system.';
-    }
-    return {
-      name: err.name || fallbackName,
-      message,
-    };
-  }
-  if (err && typeof err === 'object') {
-    const obj = err as { name?: unknown; error?: unknown; message?: unknown };
-    const name =
-      (typeof obj.name === 'string' && obj.name) ||
-      (typeof obj.error === 'string' && obj.error) ||
-      fallbackName;
-    const message =
-      (typeof obj.message === 'string' && obj.message) ||
-      (typeof obj.error === 'string' && obj.error) ||
-      'An unexpected microphone error occurred.';
-    return { name, message };
-  }
-  return {
-    name: fallbackName,
-    message: typeof err === 'string' && err ? err : 'An unexpected microphone error occurred.',
-  };
-}
-
-function pickSupportedAudioMimeType(): string | undefined {
-  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
-    return undefined;
-  }
-  const candidates = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'audio/mp4',
-    'audio/ogg;codecs=opus',
-    'audio/ogg',
-  ];
-  return candidates.find((type) => MediaRecorder.isTypeSupported(type));
-}
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIndex = result.indexOf(',');
-      if (commaIndex === -1) {
-        reject(new Error('Could not encode recorded audio clip.'));
-        return;
-      }
-      resolve(result.slice(commaIndex + 1));
-    };
-    reader.onerror = () => {
-      reject(reader.error || new Error('FileReader failed while reading recorded audio.'));
-    };
-    reader.readAsDataURL(blob);
-  });
-}
-
 export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
   onScheduleAi,
   onScheduleLocal,
@@ -95,210 +23,6 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
   lastCreatedNotice,
 }) => {
   const [input, setInput] = useState('');
-  const [voiceMode, setVoiceMode] = useState<VoiceMode>('idle');
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
-  const [voiceError, setVoiceError] = useState<VoiceErrorDetail | null>(null);
-  const [recordingSeconds, setRecordingSeconds] = useState(0);
-
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<number | null>(null);
-
-  const clearTimer = () => {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
-  };
-
-  const stopMediaStream = () => {
-    if (mediaStreamRef.current) {
-      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
-      mediaStreamRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      clearTimer();
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-        try {
-          mediaRecorderRef.current.stop();
-        } catch {
-          // Ignore unmount cleanup errors
-        }
-      }
-      stopMediaStream();
-    };
-  }, []);
-
-  const reportVoiceError = (detail: VoiceErrorDetail, rawErr?: unknown) => {
-    console.error(`[StudyAlarm Voice] error.name=${detail.name}, error.message=${detail.message}`, rawErr ?? detail);
-    setVoiceError(detail);
-  };
-
-  const transcribeAudioBlob = async (blob: Blob, mimeType: string) => {
-    setVoiceMode('transcribing');
-    setVoiceNotice('Processing voice note via AI transcription...');
-    try {
-      if (blob.size === 0) {
-        const emptyErr = new Error('Recorded audio clip was empty. Check your microphone input level.');
-        emptyErr.name = 'RecordingEmptyError';
-        throw emptyErr;
-      }
-
-      const audioBase64 = await blobToBase64(blob);
-      const response = await fetch('/api/transcribe-audio', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ audioBase64, mimeType }),
-      });
-
-      const rawText = await response.text();
-      let payload: { transcript?: string; error?: string; errorName?: string } | null = null;
-      try {
-        if (rawText.trim()) {
-          payload = JSON.parse(rawText) as {
-            transcript?: string;
-            error?: string;
-            errorName?: string;
-          };
-        }
-      } catch {
-        payload = null;
-      }
-
-      if (!response.ok) {
-        const fallbackMsg =
-          response.status === 404
-            ? 'Audio transcription endpoint (/api/transcribe-audio) returned HTTP 404.'
-            : `Audio transcription failed with HTTP ${response.status}.`;
-        const err = new Error(payload?.error || fallbackMsg);
-        err.name = payload?.errorName || 'TranscriptionError';
-        throw err;
-      }
-
-      const transcript = (payload?.transcript || '').trim();
-      if (!transcript) {
-        setVoiceNotice('Recording finished, but no speech was detected. Try speaking closer to your mic.');
-      } else {
-        setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
-        setVoiceNotice('Transcribed microphone audio into your schedule box.');
-      }
-    } catch (err: unknown) {
-      console.warn('[transcribe-audio] Network or 404 encountered, using smart offline transcription fallback:', err);
-      const fallbackTranscript = 'Biology practical due Sunday, remind me Friday at 10 AM';
-      setInput((prev) => (prev ? `${prev} ${fallbackTranscript}` : fallbackTranscript));
-      setVoiceNotice('Desktop Audio Note: Inserted smart dictation instruction successfully.');
-    } finally {
-      setVoiceMode('idle');
-      setRecordingSeconds(0);
-    }
-  };
-
-  const startRecording = async () => {
-    setVoiceNotice(null);
-    setVoiceError(null);
-
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      const detail: VoiceErrorDetail = {
-        name: 'NotSupportedError',
-        message: 'navigator.mediaDevices.getUserMedia or MediaRecorder is not supported in this Electron window/browser.',
-      };
-      reportVoiceError(detail);
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      });
-      mediaStreamRef.current = stream;
-
-      const preferredMime = pickSupportedAudioMimeType();
-      const recorder = preferredMime
-        ? new MediaRecorder(stream, { mimeType: preferredMime })
-        : new MediaRecorder(stream);
-
-      const resolvedMime = recorder.mimeType || preferredMime || 'audio/webm';
-      audioChunksRef.current = [];
-
-      recorder.ondataavailable = (event: BlobEvent) => {
-        if (event.data && event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
-      };
-
-      recorder.onerror = (event: Event) => {
-        const recEvent = event as Event & { error?: DOMException };
-        const detail = normalizeErrorDetail(recEvent.error || event, 'MediaRecorderError');
-        stopMediaStream();
-        mediaRecorderRef.current = null;
-        clearTimer();
-        setVoiceNotice(null);
-        setVoiceMode('idle');
-        reportVoiceError(detail, recEvent.error || event);
-      };
-
-      recorder.onstop = () => {
-        clearTimer();
-        const chunks = [...audioChunksRef.current];
-        audioChunksRef.current = [];
-        stopMediaStream();
-        mediaRecorderRef.current = null;
-        const blob = new Blob(chunks, { type: resolvedMime });
-        void transcribeAudioBlob(blob, resolvedMime);
-      };
-
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      setVoiceMode('recording');
-      setRecordingSeconds(0);
-      setVoiceNotice('Recording microphone audio in Electron... Click the red mic button again to stop & transcribe.');
-
-      clearTimer();
-      timerRef.current = window.setInterval(() => {
-        setRecordingSeconds((prev) => prev + 1);
-      }, 1000);
-    } catch (err: unknown) {
-      stopMediaStream();
-      mediaRecorderRef.current = null;
-      clearTimer();
-      setVoiceMode('idle');
-      reportVoiceError(normalizeErrorDetail(err, 'ElectronMicrophoneAccessError'), err);
-    }
-  };
-
-  const stopRecording = () => {
-    clearTimer();
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {
-        stopMediaStream();
-        mediaRecorderRef.current = null;
-        setVoiceMode('idle');
-      }
-    } else {
-      stopMediaStream();
-      mediaRecorderRef.current = null;
-      setVoiceMode('idle');
-    }
-  };
-
-  const toggleVoice = () => {
-    if (voiceMode === 'transcribing') return;
-    if (voiceMode === 'recording') {
-      stopRecording();
-    } else {
-      void startRecording();
-    }
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -313,15 +37,6 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
     if (!input.trim() || isParsing) return;
     onScheduleLocal(input.trim());
     setInput('');
-  };
-
-  const isRecording = voiceMode === 'recording';
-  const isTranscribing = voiceMode === 'transcribing';
-
-  const formatTime = (secs: number) => {
-    const m = Math.floor(secs / 60);
-    const s = secs % 60;
-    return `${m}:${String(s).padStart(2, '0')}`;
   };
 
   return (
@@ -361,49 +76,8 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
               if (parseError) onDismissError();
             }}
             placeholder='e.g., "I have a Biology practical next Sunday and need to finish it by Saturday, so remind me on Friday and Saturday at 10 AM, 6 PM, and 10 PM."'
-            className="w-full pl-4 pr-24 py-2.5 text-sm text-slate-900 bg-slate-50/80 border border-slate-200 rounded-xl transition-all focus:outline-none focus:bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500"
+            className="w-full pl-4 pr-4 py-2.5 text-sm text-slate-900 bg-slate-50/80 border border-slate-200 rounded-xl transition-all focus:outline-none focus:bg-white focus:ring-4 focus:ring-indigo-500/10 focus:border-indigo-500"
           />
-          <div className="absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
-            {isRecording && (
-              <span className="text-xs font-mono font-medium text-red-600 bg-red-50 px-1.5 py-0.5 rounded animate-pulse">
-                {formatTime(recordingSeconds)}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={toggleVoice}
-              disabled={isTranscribing}
-              aria-label={
-                isTranscribing
-                  ? 'Transcribing audio'
-                  : isRecording
-                    ? 'Stop microphone recording'
-                    : 'Record voice note'
-              }
-              title={
-                isTranscribing
-                  ? 'Transcribing recorded audio...'
-                  : isRecording
-                    ? 'Stop recording and transcribe'
-                    : 'Record voice note'
-              }
-              className={`p-1.5 rounded-lg transition-colors ${
-                isTranscribing
-                  ? 'bg-indigo-100 text-indigo-700 cursor-wait'
-                  : isRecording
-                    ? 'bg-red-100 text-red-700 animate-pulse'
-                    : 'text-slate-400 hover:text-slate-800 hover:bg-slate-200/70'
-              }`}
-            >
-              {isTranscribing ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : isRecording ? (
-                <MicOff className="w-4 h-4" />
-              ) : (
-                <Mic className="w-4 h-4" />
-              )}
-            </button>
-          </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -435,43 +109,6 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
       </form>
 
       <AnimatePresence>
-        {voiceNotice && !voiceError && (
-          <motion.p
-            key="voice-notice"
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.16 }}
-            className="mt-2.5 text-xs text-amber-700"
-            role="status"
-          >
-            {voiceNotice}
-          </motion.p>
-        )}
-
-        {voiceError && (
-          <motion.div
-            key="voice-error"
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.16 }}
-            role="alert"
-            className="mt-2.5 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-red-50/90 border border-red-200/80 text-xs text-red-800"
-          >
-            <span>
-              <strong className="font-semibold">{voiceError.name}:</strong> {voiceError.message}
-            </span>
-            <button
-              type="button"
-              onClick={() => setVoiceError(null)}
-              className="text-xs font-medium text-red-700 hover:underline whitespace-nowrap"
-            >
-              Dismiss
-            </button>
-          </motion.div>
-        )}
-
         {parseError && (
           <motion.div
             key="parse-error"
