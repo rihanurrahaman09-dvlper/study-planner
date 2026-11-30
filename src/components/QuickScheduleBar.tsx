@@ -1,6 +1,6 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
-import { CalendarCheck2, Loader2, Mic, MicOff, Send } from 'lucide-react';
+import { CalendarCheck2, Loader2, Mic, Send } from 'lucide-react';
 
 interface QuickScheduleBarProps {
   onScheduleAi: (instruction: string) => Promise<boolean>;
@@ -9,25 +9,11 @@ interface QuickScheduleBarProps {
   parseError: string | null;
   onDismissError: () => void;
   lastCreatedNotice: string | null;
+  onOpenVoiceModal: () => void;
 }
 
 const EXAMPLE_PROMPT =
   'I have a Biology practical next Sunday and need to finish it by Saturday, so remind me on Friday and Saturday at 10 AM, 6 PM, and 10 PM.';
-
-interface SpeechRecognitionEventLike {
-  results: ArrayLike<ArrayLike<{ transcript: string }>>;
-}
-
-interface SpeechRecognitionLike {
-  lang: string;
-  interimResults: boolean;
-  maxAlternatives: number;
-  start: () => void;
-  stop: () => void;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-}
 
 export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
   onScheduleAi,
@@ -36,11 +22,9 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
   parseError,
   onDismissError,
   lastCreatedNotice,
+  onOpenVoiceModal,
 }) => {
   const [input, setInput] = useState('');
-  const [isListening, setIsListening] = useState(false);
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,53 +39,6 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
     if (!input.trim() || isParsing) return;
     onScheduleLocal(input.trim());
     setInput('');
-  };
-
-  const toggleVoice = () => {
-    setVoiceNotice(null);
-    if (isListening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsListening(false);
-      return;
-    }
-
-    const win = window as unknown as {
-      SpeechRecognition?: new () => SpeechRecognitionLike;
-      webkitSpeechRecognition?: new () => SpeechRecognitionLike;
-    };
-    const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setVoiceNotice(
-        'Voice dictation is not supported in this browser. Type your instruction directly.'
-      );
-      return;
-    }
-
-    try {
-      const rec = new SpeechRec();
-      rec.lang = 'en-US';
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      rec.onresult = (event) => {
-        const transcript = event.results?.[0]?.[0]?.transcript || '';
-        if (transcript) {
-          setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
-        }
-      };
-      rec.onerror = () => {
-        setIsListening(false);
-        setVoiceNotice('Microphone input could not be captured. Please check browser permissions.');
-      };
-      rec.onend = () => {
-        setIsListening(false);
-      };
-      recognitionRef.current = rec;
-      setIsListening(true);
-      rec.start();
-    } catch {
-      setIsListening(false);
-      setVoiceNotice('Could not start voice dictation.');
-    }
   };
 
   return (
@@ -145,16 +82,12 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
           />
           <button
             type="button"
-            onClick={toggleVoice}
-            aria-label={isListening ? 'Stop voice dictation' : 'Dictate schedule'}
-            title={isListening ? 'Stop listening' : 'Speak schedule'}
-            className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg transition-colors ${
-              isListening
-                ? 'bg-red-100 text-red-700'
-                : 'text-slate-400 hover:text-slate-800 hover:bg-slate-200/70'
-            }`}
+            onClick={onOpenVoiceModal}
+            aria-label="Open voice dictation modal"
+            title="Speak natural-language schedule"
+            className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors"
           >
-            {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+            <Mic className="w-4 h-4" />
           </button>
         </div>
 
@@ -187,20 +120,6 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
       </form>
 
       <AnimatePresence>
-        {voiceNotice && (
-          <motion.p
-            key="voice-notice"
-            initial={{ opacity: 0, y: -4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.16 }}
-            className="mt-2.5 text-xs text-amber-700"
-            role="status"
-          >
-            {voiceNotice}
-          </motion.p>
-        )}
-
         {parseError && (
           <motion.div
             key="parse-error"

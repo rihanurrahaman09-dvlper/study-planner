@@ -16,8 +16,8 @@ const isProd =
   process.env.NODE_ENV === 'production' ||
   (process.env.NODE_ENV !== 'development' && fs.existsSync(path.join(distDir, 'index.html')));
 
-const PRIMARY_MODEL = 'gemini-4-hydrogen';
-const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const PRIMARY_MODEL = 'gemini-3.1-flash-lite';
+const FALLBACK_MODEL = 'gemini-4-hydrogen';
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -335,7 +335,7 @@ async function startServer() {
         contents: `${calendarContext}\n\nInstruction: "${instruction.trim()}"`,
         config: {
           abortSignal,
-          ...(model === PRIMARY_MODEL
+          ...(model === FALLBACK_MODEL
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
             : {}),
           systemInstruction:
@@ -422,7 +422,7 @@ async function startServer() {
         contents: `Break down this student assignment into 4–5 concrete prep milestones between ${todayYmd || 'today'} and ${targetCompletionDate} (due date: ${dueDate || targetCompletionDate}).\nSubject: ${subjectName || 'General'}\nTitle: ${title}\nNotes: ${notes || 'None'}`,
         config: {
           abortSignal,
-          ...(model === PRIMARY_MODEL
+          ...(model === FALLBACK_MODEL
             ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
             : {}),
           systemInstruction:
