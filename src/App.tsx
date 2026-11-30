@@ -31,8 +31,11 @@ import {
 import { createInitialSeedState, STUDY_TEMPLATES } from './utils/seedData';
 import {
   fireBrowserNotification,
+  notifyElectronAlarm,
   playAlarmChime,
   requestBrowserNotificationPermission,
+  startRepeatingAlarmLoop,
+  stopRepeatingAlarmLoop,
 } from './utils/alarmAudio';
 import { Sidebar, type NavView } from './components/Sidebar';
 import { QuickScheduleBar } from './components/QuickScheduleBar';
@@ -86,6 +89,8 @@ export default function App() {
   const [statusFilter, setStatusFilter] = useState<'active' | 'completed' | 'all'>('active');
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [ringingCheckpoint, setRingingCheckpoint] = useState<AlarmCheckpoint | null>(null);
+  const [alarmSoundPlaying, setAlarmSoundPlaying] = useState(false);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -118,6 +123,20 @@ export default function App() {
     }
   }, [state]);
 
+  // Manage repeating alarm chime loop whenever modal is active and unmuted
+  useEffect(() => {
+    if (!ringingCheckpoint || !alarmSoundPlaying) {
+      stopRepeatingAlarmLoop();
+      return;
+    }
+    const stopLoop = startRepeatingAlarmLoop(state.settings.chimeStyle, 4500, (blocked) => {
+      setAutoplayBlocked(blocked);
+    });
+    return () => {
+      stopLoop();
+    };
+  }, [ringingCheckpoint?.id, alarmSoundPlaying, state.settings.chimeStyle]);
+
   // Live clock & alarm polling every 5 seconds
   useEffect(() => {
     const tick = () => {
@@ -135,11 +154,16 @@ export default function App() {
           }));
           const triggeredCp = { ...due, status: 'triggered' as const };
           setRingingCheckpoint(triggeredCp);
-          if (state.settings.soundEnabled) {
-            playAlarmChime(state.settings.chimeStyle);
-          }
+          setAutoplayBlocked(false);
+          setAlarmSoundPlaying(state.settings.soundEnabled);
+
+          const taskTitle = state.tasks.find((t) => t.id === due.taskId)?.title || 'StudyAlarm Reminder';
+          const ipcTitle = `StudyAlarm: ${taskTitle}`;
+          const ipcBody = due.label;
+          notifyElectronAlarm({ title: ipcTitle, body: ipcBody });
+
           if (state.settings.browserNotificationsEnabled) {
-            fireBrowserNotification('StudyAlarm Reminder', due.label);
+            fireBrowserNotification(ipcTitle, ipcBody);
           }
         }
       }
@@ -147,7 +171,7 @@ export default function App() {
 
     const interval = window.setInterval(tick, 5000);
     return () => window.clearInterval(interval);
-  }, [state.checkpoints, state.settings, ringingCheckpoint]);
+  }, [state.checkpoints, state.tasks, state.settings, ringingCheckpoint]);
 
   const subjectMap = useMemo(
     () => new Map(state.subjects.map((s) => [s.id, s])),
@@ -349,11 +373,16 @@ export default function App() {
 
   const handleTriggerAlarm = (cp: AlarmCheckpoint) => {
     setRingingCheckpoint({ ...cp, status: 'triggered' });
-    if (state.settings.soundEnabled) {
-      playAlarmChime(state.settings.chimeStyle);
-    }
+    setAutoplayBlocked(false);
+    setAlarmSoundPlaying(state.settings.soundEnabled);
+
+    const taskTitle = state.tasks.find((t) => t.id === cp.taskId)?.title || 'StudyAlarm Reminder';
+    const ipcTitle = `StudyAlarm: ${taskTitle}`;
+    const ipcBody = cp.label;
+    notifyElectronAlarm({ title: ipcTitle, body: ipcBody });
+
     if (state.settings.browserNotificationsEnabled) {
-      fireBrowserNotification('StudyAlarm Reminder', cp.label);
+      fireBrowserNotification(ipcTitle, ipcBody);
     }
   };
 
@@ -373,7 +402,19 @@ export default function App() {
     handleTriggerAlarm(candidate);
   };
 
+  const handleStopAlarmSound = () => {
+    stopRepeatingAlarmLoop();
+    setAlarmSoundPlaying(false);
+  };
+
+  const handleResumeAlarmSound = () => {
+    setAutoplayBlocked(false);
+    setAlarmSoundPlaying(true);
+  };
+
   const handleSnoozeCheckpoint = (checkpointId: string, minutes: number) => {
+    stopRepeatingAlarmLoop();
+    setAlarmSoundPlaying(false);
     if (checkpointId === 'test-alarm-preview') {
       setRingingCheckpoint(null);
       return;
@@ -390,6 +431,8 @@ export default function App() {
   };
 
   const handleCompleteCheckpoint = (checkpointId: string) => {
+    stopRepeatingAlarmLoop();
+    setAlarmSoundPlaying(false);
     if (checkpointId === 'test-alarm-preview') {
       setRingingCheckpoint(null);
       return;
@@ -406,6 +449,8 @@ export default function App() {
   };
 
   const handleRescheduleCheckpoint = (checkpointId: string, newIsoDateTime: string) => {
+    stopRepeatingAlarmLoop();
+    setAlarmSoundPlaying(false);
     if (checkpointId === 'test-alarm-preview') {
       setRingingCheckpoint(null);
       return;
@@ -422,6 +467,8 @@ export default function App() {
   };
 
   const handleDismissAlarm = (checkpointId: string) => {
+    stopRepeatingAlarmLoop();
+    setAlarmSoundPlaying(false);
     if (checkpointId !== 'test-alarm-preview') {
       setState((prev) => ({
         ...prev,
@@ -1021,8 +1068,10 @@ export default function App() {
               )
             : undefined
         }
-        soundEnabled={state.settings.soundEnabled}
-        onReplayChime={() => playAlarmChime(state.settings.chimeStyle)}
+        soundPlaying={alarmSoundPlaying}
+        autoplayBlocked={autoplayBlocked}
+        onStopSound={handleStopAlarmSound}
+        onResumeSound={handleResumeAlarmSound}
         onSnooze={handleSnoozeCheckpoint}
         onComplete={handleCompleteCheckpoint}
         onReschedule={handleRescheduleCheckpoint}

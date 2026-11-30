@@ -15,6 +15,7 @@ import {
 } from './scheduleEngine';
 import { generateIcsCalendar, parseBackupJson, serializeBackupJson } from './icsExport';
 import { createInitialSeedState, STUDY_TEMPLATES } from './seedData';
+import { notifyElectronAlarm, stopRepeatingAlarmLoop } from './alarmAudio';
 import type { AlarmCheckpoint, StudyTask } from '../types/study';
 
 test('extractTimesFromClause parses multiple 12h and 24h times', () => {
@@ -170,4 +171,41 @@ test('ICS export and JSON backup round-trip cleanly', () => {
   const restored = parseBackupJson(json);
   assert.equal(restored.tasks.length, state.tasks.length);
   assert.equal(restored.checkpoints.length, state.checkpoints.length);
+});
+
+test('notifyElectronAlarm handles missing window safely and forwards IPC when window.require exists', () => {
+  assert.equal(notifyElectronAlarm({ title: 'StudyAlarm: Bio', body: 'Check-in' }), false);
+  assert.doesNotThrow(() => stopRepeatingAlarmLoop());
+
+  const sent: Array<{ channel: string; data: unknown }> = [];
+  const originalWindow = (globalThis as Record<string, unknown>).window;
+  (globalThis as Record<string, unknown>).window = {
+    require: (mod: string) => {
+      assert.equal(mod, 'electron');
+      return {
+        ipcRenderer: {
+          send: (channel: string, data: unknown) => {
+            sent.push({ channel, data });
+          },
+        },
+      };
+    },
+  };
+
+  try {
+    const ok = notifyElectronAlarm({ title: 'StudyAlarm: Biology Practical', body: 'Review slides' });
+    assert.equal(ok, true);
+    assert.deepEqual(sent, [
+      {
+        channel: 'alarm-triggered',
+        data: { title: 'StudyAlarm: Biology Practical', body: 'Review slides' },
+      },
+    ]);
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as Record<string, unknown>).window;
+    } else {
+      (globalThis as Record<string, unknown>).window = originalWindow;
+    }
+  }
 });
