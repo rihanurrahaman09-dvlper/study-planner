@@ -18,6 +18,7 @@ const isProd =
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -298,7 +299,7 @@ function sanitizeParsedSchedule(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -460,6 +461,103 @@ async function startServer() {
       console.error('[breakdown-task] AI error:', err);
       const { status, message } = extractReadableError(err);
       res.status(status).json({ error: message });
+    }
+  });
+
+  app.post('/api/transcribe-audio', async (req, res) => {
+    try {
+      const { audioBase64, mimeType } = req.body as {
+        audioBase64?: string;
+        mimeType?: string;
+      };
+
+      if (!audioBase64 || typeof audioBase64 !== 'string' || !audioBase64.trim()) {
+        res.status(400).json({
+          errorName: 'ValidationError',
+          error: 'Recorded audio data is missing or empty.',
+        });
+        return;
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.status(500).json({
+          errorName: 'ConfigurationError',
+          error:
+            'GEMINI_API_KEY is not configured in Settings > Secrets for server-side audio transcription.',
+        });
+        return;
+      }
+
+      const cleanMime =
+        typeof mimeType === 'string' && mimeType.trim()
+          ? mimeType.split(';')[0].trim()
+          : 'audio/webm';
+
+      const audioPart = {
+        inlineData: {
+          mimeType: cleanMime,
+          data: audioBase64.trim(),
+        },
+      };
+
+      const apiKeyId = (process.env.GEMINI_API_KEY || '').trim().slice(-6) || 'default';
+      const transcribeModels = [TRANSCRIBE_MODEL, FALLBACK_MODEL];
+      let responseText: string | undefined;
+      let lastErr: unknown;
+
+      for (const model of transcribeModels) {
+        const cooldownKey = `${apiKeyId}:${model}`;
+        if ((modelQuotaCooldownUntil.get(cooldownKey) || 0) > Date.now()) {
+          continue;
+        }
+        try {
+          const response = await withTimeout(
+            (signal) =>
+              ai.models.generateContent({
+                model,
+                contents: {
+                  parts: [
+                    audioPart,
+                    {
+                      text: 'Transcribe this spoken student task or schedule reminder accurately. Return only the spoken words as plain text.',
+                    },
+                  ],
+                },
+                config: {
+                  abortSignal: signal,
+                },
+              }),
+            15000,
+            model
+          );
+          modelQuotaCooldownUntil.delete(cooldownKey);
+          responseText = response.text?.trim();
+          break;
+        } catch (err) {
+          lastErr = err;
+          if (isQuotaError(err)) {
+            modelQuotaCooldownUntil.set(cooldownKey, Date.now() + extractQuotaCooldownMs(err));
+            continue;
+          }
+          if (!isTransientError(err)) {
+            break;
+          }
+        }
+      }
+
+      if (responseText === undefined && lastErr) {
+        throw lastErr;
+      }
+
+      res.json({ transcript: responseText || '' });
+    } catch (err: unknown) {
+      console.error('[transcribe-audio] AI error:', err);
+      const { status, message } = extractReadableError(err);
+      res.status(status).json({
+        errorName: err instanceof Error ? err.name : 'TranscriptionError',
+        error: message,
+      });
     }
   });
 
