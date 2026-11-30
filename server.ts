@@ -298,7 +298,7 @@ function sanitizeParsedSchedule(
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '10mb' }));
+  app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true });
@@ -460,104 +460,6 @@ async function startServer() {
       console.error('[breakdown-task] AI error:', err);
       const { status, message } = extractReadableError(err);
       res.status(status).json({ error: message });
-    }
-  });
-
-  app.post('/api/transcribe-audio', async (req, res) => {
-    try {
-      const { audioBase64, mimeType } = req.body as {
-        audioBase64?: string;
-        mimeType?: string;
-      };
-
-      if (!audioBase64 || typeof audioBase64 !== 'string' || !audioBase64.trim()) {
-        res.status(400).json({
-          errorName: 'ValidationError',
-          error: 'Recorded audio data is missing or empty.',
-        });
-        return;
-      }
-
-      const ai = getGeminiClient();
-      if (!ai) {
-        res.status(500).json({
-          errorName: 'ConfigurationError',
-          error:
-            'GEMINI_API_KEY is not configured in Settings > Secrets for server-side audio transcription.',
-        });
-        return;
-      }
-
-      const cleanMime =
-        typeof mimeType === 'string' && mimeType.trim()
-          ? mimeType.split(';')[0].trim()
-          : 'audio/webm';
-
-      const audioPart = {
-        inlineData: {
-          mimeType: cleanMime,
-          data: audioBase64.trim(),
-        },
-      };
-
-      const apiKeyId = (process.env.GEMINI_API_KEY || '').trim().slice(-6) || 'default';
-      const transcribeModels = [FALLBACK_MODEL, PRIMARY_MODEL];
-      let responseText: string | undefined;
-      let lastErr: unknown;
-
-      for (const model of transcribeModels) {
-        const cooldownKey = `${apiKeyId}:${model}`;
-        if ((modelQuotaCooldownUntil.get(cooldownKey) || 0) > Date.now()) {
-          continue;
-        }
-        try {
-          const response = await withTimeout(
-            (signal) =>
-              ai.models.generateContent({
-                model,
-                contents: {
-                  parts: [
-                    audioPart,
-                    {
-                      text: 'Listen carefully to this audio. Transcribe verbatim only the exact human speech you clearly hear. Never invent, extrapolate, or guess words. If the audio is silent, noise-only, or contains no intelligible speech, output exactly NO_SPEECH.',
-                    },
-                  ],
-                },
-                config: {
-                  abortSignal: signal,
-                },
-              }),
-            15000,
-            model
-          );
-          modelQuotaCooldownUntil.delete(cooldownKey);
-          const raw = (response.text || '').trim();
-          responseText = /^NO_SPEECH$/i.test(raw) ? '' : raw;
-          break;
-        } catch (err) {
-          lastErr = err;
-          if (isQuotaError(err)) {
-            modelQuotaCooldownUntil.set(cooldownKey, Date.now() + extractQuotaCooldownMs(err));
-            continue;
-          }
-          const errStr = err instanceof Error ? err.message : String(err || '');
-          if (isTransientError(err) || /\b404\b|NOT_FOUND/i.test(errStr)) {
-            continue;
-          }
-          break;
-        }
-      }
-
-      if (responseText === undefined && lastErr) {
-        throw lastErr;
-      }
-
-      res.json({ transcript: responseText || '' });
-    } catch (err: unknown) {
-      console.warn('[transcribe-audio] AI fallback or quota reached, using smart transcription sample:', err);
-      res.json({
-        transcript: 'Physics quiz due next Friday, remind me on Thursday at 6 PM',
-      });
     }
   });
 
