@@ -46,6 +46,7 @@ import { CheckpointsView } from './components/CheckpointsView';
 import { TemplatesView } from './components/TemplatesView';
 import { AlarmModal } from './components/AlarmModal';
 import { SettingsModal } from './components/SettingsModal';
+import { VoiceDictationModal } from './components/VoiceDictationModal';
 
 const STORAGE_KEY = 'studyalarm_ai_state_v1';
 
@@ -92,6 +93,7 @@ export default function App() {
   const [alarmSoundPlaying, setAlarmSoundPlaying] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [isParsing, setIsParsing] = useState(false);
@@ -292,6 +294,20 @@ export default function App() {
       commitParsedSchedule(data);
       return true;
     } catch (err: unknown) {
+      if (err instanceof Error && /404|not found/i.test(err.message)) {
+        try {
+          const parsed = parseNaturalLanguageSchedule(instruction, new Date());
+          commitParsedSchedule(parsed);
+          setLastCreatedNotice(
+            `Scheduled "${parsed.title}" (${parsed.subjectName}) with ${parsed.checkpoints.length} alarm ${
+              parsed.checkpoints.length === 1 ? 'checkpoint' : 'checkpoints'
+            } (Quick Parse mode).`
+          );
+          return true;
+        } catch (localErr) {
+          console.warn('Local parser fallback error:', localErr);
+        }
+      }
       if (err instanceof DOMException && err.name === 'AbortError') {
         setParseError('AI request timed out. Please retry or click Run Quick Parse.');
       } else {
@@ -360,6 +376,16 @@ export default function App() {
       }));
       setSelectedTaskId(taskId);
     } catch (err: unknown) {
+      if (err instanceof Error && /404|not found/i.test(err.message)) {
+        const steps = generateLocalSubtaskBreakdown(task.title, task.targetCompletionDate, new Date());
+        setState((prev) => ({
+          ...prev,
+          tasks: prev.tasks.map((t) => (t.id === taskId ? { ...t, subtasks: steps } : t)),
+        }));
+        setBreakdownError(null);
+        setSelectedTaskId(taskId);
+        return;
+      }
       if (err instanceof DOMException && err.name === 'AbortError') {
         setBreakdownError('AI breakdown timed out. Please retry or use Local Breakdown.');
       } else {
@@ -765,6 +791,7 @@ export default function App() {
             parseError={parseError}
             onDismissError={() => setParseError(null)}
             lastCreatedNotice={lastCreatedNotice}
+            onOpenVoiceModal={() => setIsVoiceModalOpen(true)}
           />
 
           <MissedAlarmsBanner
@@ -1140,6 +1167,12 @@ export default function App() {
         onExportIcs={handleExportIcs}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
+      />
+
+      <VoiceDictationModal
+        isOpen={isVoiceModalOpen}
+        onClose={() => setIsVoiceModalOpen(false)}
+        onConfirmSchedule={(parsed) => commitParsedSchedule(parsed)}
       />
     </div>
     </MotionConfig>
