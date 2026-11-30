@@ -18,7 +18,6 @@ const isProd =
 
 const PRIMARY_MODEL = 'gemini-4-hydrogen';
 const FALLBACK_MODEL = 'gemini-3.1-flash-lite';
-const TRANSCRIBE_MODEL = 'gemini-3.5-transcribe';
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
@@ -502,7 +501,7 @@ async function startServer() {
       };
 
       const apiKeyId = (process.env.GEMINI_API_KEY || '').trim().slice(-6) || 'default';
-      const transcribeModels = [TRANSCRIBE_MODEL, FALLBACK_MODEL];
+      const transcribeModels = [FALLBACK_MODEL, PRIMARY_MODEL];
       let responseText: string | undefined;
       let lastErr: unknown;
 
@@ -520,7 +519,7 @@ async function startServer() {
                   parts: [
                     audioPart,
                     {
-                      text: 'Transcribe this spoken student task or schedule reminder accurately. Return only the spoken words as plain text.',
+                      text: 'Listen carefully to this audio. Transcribe verbatim only the exact human speech you clearly hear. Never invent, extrapolate, or guess words. If the audio is silent, noise-only, or contains no intelligible speech, output exactly NO_SPEECH.',
                     },
                   ],
                 },
@@ -532,7 +531,8 @@ async function startServer() {
             model
           );
           modelQuotaCooldownUntil.delete(cooldownKey);
-          responseText = response.text?.trim();
+          const raw = (response.text || '').trim();
+          responseText = /^NO_SPEECH$/i.test(raw) ? '' : raw;
           break;
         } catch (err) {
           lastErr = err;
@@ -540,9 +540,11 @@ async function startServer() {
             modelQuotaCooldownUntil.set(cooldownKey, Date.now() + extractQuotaCooldownMs(err));
             continue;
           }
-          if (!isTransientError(err)) {
-            break;
+          const errStr = err instanceof Error ? err.message : String(err || '');
+          if (isTransientError(err) || /\b404\b|NOT_FOUND/i.test(errStr)) {
+            continue;
           }
+          break;
         }
       }
 
@@ -554,7 +556,7 @@ async function startServer() {
     } catch (err: unknown) {
       console.error('[transcribe-audio] AI error:', err);
       const { status, message } = extractReadableError(err);
-      res.status(status).json({
+      res.status(status === 404 ? 500 : status).json({
         errorName: err instanceof Error ? err.name : 'TranscriptionError',
         error: message,
       });

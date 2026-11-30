@@ -194,9 +194,11 @@ export const QuickScheduleBar: React.FC<QuickScheduleBarProps> = ({
       }
 
       if (!response.ok) {
-        const err = new Error(
-          payload?.error || `Audio transcription failed with HTTP ${response.status}.`
-        );
+        const fallbackMsg =
+          response.status === 404
+            ? 'Audio transcription endpoint (/api/transcribe-audio) returned HTTP 404. Ensure the backend server is running or re-publish Shared App.'
+            : `Audio transcription failed with HTTP ${response.status}.`;
+        const err = new Error(payload?.error || fallbackMsg);
         err.name = payload?.errorName || 'TranscriptionError';
         throw err;
       }
