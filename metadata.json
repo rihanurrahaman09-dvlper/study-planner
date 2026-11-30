@@ -1,0 +1,6 @@
+{
+  "name": "StudyAlarm AI",
+  "description": "Smart student task planner, natural-language deadline scheduler, and multi-checkpoint alarm reminder workspace.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
