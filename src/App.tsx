@@ -251,6 +251,11 @@ export default function App() {
       if (parsed?.error) {
         throw new Error(parsed.error);
       }
+      if (response.status === 404) {
+        throw new Error(
+          'AI backend route was not found on this host (HTTP 404). Make sure the server is running or use Quick Parse.'
+        );
+      }
       throw new Error(
         `AI server unavailable (HTTP ${response.status}). Please try again or use Quick Parse.`
       );
@@ -267,10 +272,13 @@ export default function App() {
     setIsParsing(true);
     setParseError(null);
     setLastCreatedNotice(null);
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 38000);
     try {
       const response = await fetch('/api/parse-schedule', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           instruction,
           referenceIso: new Date().toISOString(),
@@ -284,9 +292,14 @@ export default function App() {
       commitParsedSchedule(data);
       return true;
     } catch (err: unknown) {
-      setParseError(err instanceof Error ? err.message : 'AI scheduling failed.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setParseError('AI request timed out. Please retry or click Run Quick Parse.');
+      } else {
+        setParseError(err instanceof Error ? err.message : 'AI scheduling failed.');
+      }
       return false;
     } finally {
+      window.clearTimeout(timeoutId);
       setIsParsing(false);
     }
   };
@@ -309,10 +322,13 @@ export default function App() {
     setBreakingDownTaskId(taskId);
     setBreakdownError(null);
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 38000);
     try {
       const response = await fetch('/api/breakdown-task', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           title: task.title,
           subjectName,
@@ -344,9 +360,14 @@ export default function App() {
       }));
       setSelectedTaskId(taskId);
     } catch (err: unknown) {
-      setBreakdownError(err instanceof Error ? err.message : 'AI breakdown unavailable.');
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setBreakdownError('AI breakdown timed out. Please retry or use Local Breakdown.');
+      } else {
+        setBreakdownError(err instanceof Error ? err.message : 'AI breakdown unavailable.');
+      }
       setSelectedTaskId(taskId);
     } finally {
+      window.clearTimeout(timeoutId);
       setBreakingDownTaskId(null);
     }
   };

@@ -59,17 +59,15 @@ function buildLocalCalendarContext(refIso: string, tzOffsetMinutes: number): str
   ).padStart(2, '0')}:${String(localWall.getUTCSeconds()).padStart(2, '0')}`;
 
   const upcomingDays: string[] = [];
-  for (let i = 0; i <= 14; i++) {
+  for (let i = 0; i <= 10; i++) {
     const d = new Date(localWall.getTime() + i * 86_400_000);
     const label = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : `+${i}d`;
-    upcomingDays.push(`${label}: ${weekdayNames[d.getUTCDay()]} ${ymdOf(d)}`);
+    upcomingDays.push(`${label}=${weekdayNames[d.getUTCDay()].slice(0, 3)} ${ymdOf(d)}`);
   }
 
   return [
-    `User local date: ${weekdayNames[localWall.getUTCDay()]} ${ymdOf(localWall)}`,
-    `User local time: ${localTime} (offset ${offsetStr})`,
-    `Current UTC timestamp: ${new Date(baseMs).toISOString()}`,
-    `Upcoming local calendar: ${upcomingDays.join(' | ')}`,
+    `Local now: ${weekdayNames[localWall.getUTCDay()]} ${ymdOf(localWall)} ${localTime} (${offsetStr}), UTC=${new Date(baseMs).toISOString()}`,
+    `Calendar: ${upcomingDays.join(', ')}`,
   ].join('\n');
 }
 
@@ -93,9 +91,9 @@ function extractReadableError(err: unknown): { status: number; message: string }
     if (codeMatch) status = Number(codeMatch[1]);
   }
 
-  if (status === 503 || /high demand|unavailable/i.test(message)) {
+  if (status === 503 || status === 502 || status === 504 || /high demand|unavailable/i.test(message)) {
     return {
-      status: 503,
+      status: 500,
       message: 'AI scheduling is temporarily busy (high demand). Please retry or click Quick Parse.',
     };
   }
@@ -107,16 +105,25 @@ function extractReadableError(err: unknown): { status: number; message: string }
   }
   if (status === 400 || status === 403 || /api_key_invalid|permission_denied/i.test(message)) {
     return {
-      status,
+      status: 400,
       message: 'Gemini API key issue detected. Please verify GEMINI_API_KEY in Settings > Secrets.',
     };
+  }
+  if (/timed out/i.test(message)) {
+    return {
+      status: 500,
+      message: 'AI scheduling took too long to respond. Please retry or click Quick Parse.',
+    };
+  }
+  if (status === 403 || status === 502 || status === 503 || status === 504) {
+    status = 500;
   }
   return { status, message };
 }
 
 function isTransientError(err: unknown): boolean {
   const raw = err instanceof Error ? err.message : String(err || '');
-  return /\b(429|500|502|503|504)\b|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|timeout|ECONNRESET/i.test(
+  return /\b(429|500|502|503|504)\b|UNAVAILABLE|high demand|RESOURCE_EXHAUSTED|timeout|timed out|ECONNRESET/i.test(
     raw
   );
 }
@@ -125,34 +132,105 @@ async function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function withTimeout<T>(
+  promiseFactory: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  label: string
+): Promise<T> {
+  const controller = new AbortController();
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`${label} timed out after ${ms}ms`));
+    }, ms);
+    promiseFactory(controller.signal).then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function isQuotaError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  return /\b429\b|RESOURCE_EXHAUSTED|quota/i.test(raw);
+}
+
+function extractQuotaCooldownMs(err: unknown): number {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  const retrySecMatch = raw.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+  if (retrySecMatch) {
+    const ms = Math.ceil(Number(retrySecMatch[1]) * 1000);
+    return Math.min(Math.max(ms, 60_000), 24 * 60 * 60_000);
+  }
+  if (/PerDay|per day/i.test(raw)) {
+    return 60 * 60_000;
+  }
+  return 60_000;
+}
+
+const modelQuotaCooldownUntil = new Map<string, number>();
+
 async function generateWithFallback(
   ai: GoogleGenAI,
-  paramsBuilder: (model: string) => Parameters<GoogleGenAI['models']['generateContent']>[0]
+  paramsBuilder: (model: string, abortSignal: AbortSignal) => Parameters<GoogleGenAI['models']['generateContent']>[0]
 ) {
+  const apiKeyId = (process.env.GEMINI_API_KEY || '').trim().slice(-6) || 'default';
   const attempts = [
-    { model: PRIMARY_MODEL, delayMs: 0 },
-    { model: PRIMARY_MODEL, delayMs: 500 },
-    { model: FALLBACK_MODEL, delayMs: 250 },
+    { model: PRIMARY_MODEL, delayMs: 0, timeoutMs: 9000 },
+    { model: FALLBACK_MODEL, delayMs: 250, timeoutMs: 8500 },
+    { model: FALLBACK_MODEL, delayMs: 700, timeoutMs: 9500 },
+    { model: FALLBACK_MODEL, delayMs: 1200, timeoutMs: 10500 },
   ];
 
+  const now = Date.now();
+  const quotaExhaustedModels = new Set<string>();
+  let executedCount = 0;
   let lastErr: unknown;
+
   for (const attempt of attempts) {
-    if (attempt.delayMs > 0) {
+    const cooldownKey = `${apiKeyId}:${attempt.model}`;
+    const cooldownUntil = modelQuotaCooldownUntil.get(cooldownKey) || 0;
+    if (quotaExhaustedModels.has(attempt.model) || cooldownUntil > now) {
+      continue;
+    }
+    if (executedCount > 0 && attempt.delayMs > 0) {
       await sleep(attempt.delayMs);
     }
+    executedCount++;
     try {
-      return await ai.models.generateContent(paramsBuilder(attempt.model));
+      const response = await withTimeout(
+        (signal) => ai.models.generateContent(paramsBuilder(attempt.model, signal)),
+        attempt.timeoutMs,
+        attempt.model
+      );
+      modelQuotaCooldownUntil.delete(cooldownKey);
+      return response;
     } catch (err) {
       lastErr = err;
+      if (isQuotaError(err)) {
+        quotaExhaustedModels.add(attempt.model);
+        modelQuotaCooldownUntil.set(cooldownKey, Date.now() + extractQuotaCooldownMs(err));
+        continue;
+      }
       if (!isTransientError(err)) {
-        throw err;
+        break;
       }
     }
   }
   throw lastErr;
 }
 
-function sanitizeParsedSchedule(raw: Record<string, unknown>, fallbackInstruction: string) {
+function sanitizeParsedSchedule(
+  raw: Record<string, unknown>,
+  fallbackInstruction: string,
+  tzOffsetMinutes: number
+) {
   const priority =
     raw.priority === 'high' || raw.priority === 'medium' || raw.priority === 'low'
       ? raw.priority
@@ -177,6 +255,11 @@ function sanitizeParsedSchedule(raw: Record<string, unknown>, fallbackInstructio
     targetCompletionDate = dueDate;
   }
 
+  const title =
+    typeof raw.title === 'string' && raw.title.trim()
+      ? raw.title.trim()
+      : fallbackInstruction.slice(0, 60);
+
   const rawCheckpoints = Array.isArray(raw.checkpoints) ? raw.checkpoints : [];
   const checkpoints = rawCheckpoints
     .filter(
@@ -189,11 +272,16 @@ function sanitizeParsedSchedule(raw: Record<string, unknown>, fallbackInstructio
     )
     .sort((a, b) => Date.parse(a.scheduledAt) - Date.parse(b.scheduledAt));
 
+  if (checkpoints.length === 0) {
+    const offsetStr = formatOffsetLabel(tzOffsetMinutes);
+    checkpoints.push({
+      label: `${title} · Target check-in`,
+      scheduledAt: `${targetCompletionDate}T18:00:00${offsetStr}`,
+    });
+  }
+
   return {
-    title:
-      typeof raw.title === 'string' && raw.title.trim()
-        ? raw.title.trim()
-        : fallbackInstruction.slice(0, 60),
+    title,
     subjectName:
       typeof raw.subjectName === 'string' && raw.subjectName.trim()
         ? raw.subjectName.trim()
@@ -231,7 +319,7 @@ async function startServer() {
 
       const ai = getGeminiClient();
       if (!ai) {
-        res.status(503).json({
+        res.status(500).json({
           error:
             'GEMINI_API_KEY is not configured in Settings > Secrets. You can add it or use Quick Parse.',
         });
@@ -242,43 +330,34 @@ async function startServer() {
       const tzMinutes = typeof timezoneOffsetMinutes === 'number' ? timezoneOffsetMinutes : 0;
       const calendarContext = buildLocalCalendarContext(refDate, tzMinutes);
 
-      const response = await generateWithFallback(ai, (model) => ({
+      const response = await generateWithFallback(ai, (model, abortSignal) => ({
         model,
-        contents: `${calendarContext}\n\nStudent instruction: "${instruction.trim()}"`,
+        contents: `${calendarContext}\n\nInstruction: "${instruction.trim()}"`,
         config: {
-          thinkingConfig: {
-            thinkingLevel: model === PRIMARY_MODEL ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
-          },
+          abortSignal,
+          ...(model === PRIMARY_MODEL
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
           systemInstruction:
-            'You are a precise academic schedule parser. Using the provided local calendar table and exact local time, extract one main student task (title, subjectName, dueDate YYYY-MM-DD, targetCompletionDate YYYY-MM-DD, priority high|medium|low, recurrence none|weekly|biweekly, notes) and an array of specific reminder alarm checkpoints. Rules: (1) If the student mentions multiple days and multiple times (e.g. "Friday and Saturday at 10 AM, 6 PM, and 10 PM"), generate EVERY day x time combination as separate checkpoints. (2) If the student mentions a relative offset (e.g. "in 5 minutes", "in 2 hours"), compute exact scheduledAt by adding that duration to the current timestamp. (3) Preserve the user local timezone offset in every ISO-8601 scheduledAt string (e.g. 2026-12-04T10:00:00-08:00). (4) Ensure targetCompletionDate <= dueDate. (5) Never leave checkpoints empty; create at least one checkpoint matching the requested reminder time or target evening.',
+            'Parse the student instruction into one task and alarm checkpoints using the provided local calendar and timezone offset. Rules: (1) Expand multi-day and multi-time combinations into separate checkpoints (e.g., Friday and Saturday at 10 AM, 6 PM, 10 PM => 6 checkpoints). (2) For relative offsets ("in 5 minutes", "in 2 hours"), add that duration to Local now. (3) Format scheduledAt as ISO-8601 with the provided offset. (4) targetCompletionDate <= dueDate. (5) Always output at least 1 checkpoint.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
             properties: {
-              title: { type: Type.STRING, description: 'Concise task or assignment title' },
-              subjectName: {
-                type: Type.STRING,
-                description:
-                  'Academic subject such as Biology, Physics, Mathematics, Computer Science, Chemistry, Literature, or General',
-              },
-              dueDate: { type: Type.STRING, description: 'Final due date in YYYY-MM-DD' },
-              targetCompletionDate: {
-                type: Type.STRING,
-                description: 'Target completion date in YYYY-MM-DD on or before dueDate',
-              },
-              priority: { type: Type.STRING, description: 'One of: high, medium, low' },
-              recurrence: { type: Type.STRING, description: 'One of: none, weekly, biweekly' },
-              notes: { type: Type.STRING, description: 'Brief context note' },
+              title: { type: Type.STRING },
+              subjectName: { type: Type.STRING },
+              dueDate: { type: Type.STRING, description: 'YYYY-MM-DD' },
+              targetCompletionDate: { type: Type.STRING, description: 'YYYY-MM-DD' },
+              priority: { type: Type.STRING, description: 'high | medium | low' },
+              recurrence: { type: Type.STRING, description: 'none | weekly | biweekly' },
+              notes: { type: Type.STRING },
               checkpoints: {
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
                   properties: {
-                    label: { type: Type.STRING, description: 'Short checkpoint alarm label' },
-                    scheduledAt: {
-                      type: Type.STRING,
-                      description: 'ISO-8601 datetime string with timezone offset or Z',
-                    },
+                    label: { type: Type.STRING },
+                    scheduledAt: { type: Type.STRING },
                   },
                   required: ['label', 'scheduledAt'],
                 },
@@ -300,13 +379,14 @@ async function startServer() {
 
       const rawText = response.text?.trim();
       if (!rawText) {
-        res.status(502).json({ error: 'Gemini returned an empty response. Please try again.' });
+        res.status(500).json({ error: 'Gemini returned an empty response. Please try again.' });
         return;
       }
 
       const rawParsed = JSON.parse(rawText) as Record<string, unknown>;
-      res.json(sanitizeParsedSchedule(rawParsed, instruction.trim()));
+      res.json(sanitizeParsedSchedule(rawParsed, instruction.trim(), tzMinutes));
     } catch (err: unknown) {
+      console.error('[parse-schedule] AI error:', err);
       const { status, message } = extractReadableError(err);
       res.status(status).json({ error: message });
     }
@@ -330,20 +410,21 @@ async function startServer() {
 
       const ai = getGeminiClient();
       if (!ai) {
-        res.status(503).json({
+        res.status(500).json({
           error:
             'GEMINI_API_KEY is not configured in Settings > Secrets. Use Local Breakdown or configure your key.',
         });
         return;
       }
 
-      const response = await generateWithFallback(ai, (model) => ({
+      const response = await generateWithFallback(ai, (model, abortSignal) => ({
         model,
         contents: `Break down this student assignment into 4–5 concrete prep milestones between ${todayYmd || 'today'} and ${targetCompletionDate} (due date: ${dueDate || targetCompletionDate}).\nSubject: ${subjectName || 'General'}\nTitle: ${title}\nNotes: ${notes || 'None'}`,
         config: {
-          thinkingConfig: {
-            thinkingLevel: model === PRIMARY_MODEL ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
-          },
+          abortSignal,
+          ...(model === PRIMARY_MODEL
+            ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : {}),
           systemInstruction:
             'Return 4 to 5 actionable student prep milestones in chronological order. Each milestone must have a clear action title and a targetDate (YYYY-MM-DD) on or before the task targetCompletionDate.',
           responseMimeType: 'application/json',
@@ -369,13 +450,14 @@ async function startServer() {
 
       const rawText = response.text?.trim();
       if (!rawText) {
-        res.status(502).json({ error: 'Gemini returned an empty breakdown.' });
+        res.status(500).json({ error: 'Gemini returned an empty breakdown.' });
         return;
       }
 
       const parsed = JSON.parse(rawText);
       res.json(parsed);
     } catch (err: unknown) {
+      console.error('[breakdown-task] AI error:', err);
       const { status, message } = extractReadableError(err);
       res.status(status).json({ error: message });
     }

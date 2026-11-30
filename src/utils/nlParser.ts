@@ -638,8 +638,13 @@ export function parseNaturalLanguageSchedule(
     };
   }
 
+  // Strip trailing "for/to/about ... due <date>" when reminder starts the prompt
+  const cleanReminderScope = reminderClause
+    ? reminderClause.replace(/\s+\b(?:for|about)\s+[^,.;]*\b(?:due|deadline)\b[\s\S]*$/i, '').trim()
+    : '';
+
   // Extract reminder times first so implicit date resolution knows if today's time already passed
-  const reminderTimes = extractTimesFromClause(reminderClause || trimmed);
+  const reminderTimes = extractTimesFromClause(cleanReminderScope || trimmed);
   const effectiveTimes =
     reminderTimes.length > 0
       ? reminderTimes
@@ -660,13 +665,30 @@ export function parseNaturalLanguageSchedule(
 
   const allowTodayDefault = effectiveTimes.some((t) => allSameDay(t.hour, t.minute));
 
-  // Reminder dates from reminderClause (or fallback)
-  let reminderDates = reminderClause
-    ? extractDateMatches(reminderClause, referenceNow, dueDateObj, allowTodayDefault)
+  // Detect paired day-time segments (e.g. "Friday at 10 AM and Saturday at 6 PM")
+  const rawSegments = cleanReminderScope
+    ? cleanReminderScope
+        .split(/\s*(?:,|;|\band\b)\s*/i)
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+
+  const pairedSegments = rawSegments
+    .map((seg) => ({
+      dates: extractDateMatches(seg, referenceNow, dueDateObj, allowTodayDefault),
+      times: extractTimesFromClause(seg),
+    }))
+    .filter((seg) => seg.dates.length > 0 && seg.times.length > 0);
+
+  const usePairedSegments = pairedSegments.length >= 2;
+
+  // Reminder dates from cleanReminderScope (or fallback)
+  const reminderDates = cleanReminderScope
+    ? extractDateMatches(cleanReminderScope, referenceNow, dueDateObj, allowTodayDefault)
     : [];
 
   // Support "every day" / "daily"
-  const wantsDaily = /\b(every\s*day|each\s*day|daily)\b/i.test(reminderClause || trimmed);
+  const wantsDaily = /\b(every\s*day|each\s*day|daily)\b/i.test(cleanReminderScope || trimmed);
   if (wantsDaily && reminderDates.length === 0) {
     const horizon = targetDateObj || dueDateObj || addDays(referenceNow, 3);
     const startOffset = allowTodayDefault ? 0 : 1;
@@ -697,23 +719,43 @@ export function parseNaturalLanguageSchedule(
     targetDateObj = dueDateObj;
   }
 
-  const effectiveReminderDates =
-    reminderDates.length > 0 ? reminderDates : [targetDateObj];
-
   const checkpoints: { label: string; scheduledAt: string }[] = [];
-  for (const rDate of effectiveReminderDates) {
-    const ymd = formatLocalDateYMD(rDate);
-    for (const t of effectiveTimes) {
-      const scheduledAt = buildLocalIsoDateTime(ymd, t.hour, t.minute);
-      const dayLabel = rDate.toLocaleDateString('en-US', {
-        weekday: 'short',
-        month: 'short',
-        day: 'numeric',
-      });
-      checkpoints.push({
-        label: `${title} · ${dayLabel} ${t.display}`,
-        scheduledAt,
-      });
+  if (usePairedSegments) {
+    for (const seg of pairedSegments) {
+      for (const rDate of seg.dates) {
+        const ymd = formatLocalDateYMD(rDate);
+        for (const t of seg.times) {
+          const scheduledAt = buildLocalIsoDateTime(ymd, t.hour, t.minute);
+          const dayLabel = rDate.toLocaleDateString('en-US', {
+            weekday: 'short',
+            month: 'short',
+            day: 'numeric',
+          });
+          checkpoints.push({
+            label: `${title} · ${dayLabel} ${t.display}`,
+            scheduledAt,
+          });
+        }
+      }
+    }
+  } else {
+    const effectiveReminderDates =
+      reminderDates.length > 0 ? reminderDates : [targetDateObj];
+
+    for (const rDate of effectiveReminderDates) {
+      const ymd = formatLocalDateYMD(rDate);
+      for (const t of effectiveTimes) {
+        const scheduledAt = buildLocalIsoDateTime(ymd, t.hour, t.minute);
+        const dayLabel = rDate.toLocaleDateString('en-US', {
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+        });
+        checkpoints.push({
+          label: `${title} · ${dayLabel} ${t.display}`,
+          scheduledAt,
+        });
+      }
     }
   }
 

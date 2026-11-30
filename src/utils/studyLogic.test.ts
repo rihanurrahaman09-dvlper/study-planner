@@ -251,4 +251,22 @@ test('parseNaturalLanguageSchedule handles relative offsets, reminder-first phra
   assert.equal(daily.subjectName, 'Mathematics');
   assert.equal(daily.dueDate, '2026-12-04');
   assert.equal(daily.checkpoints.length, 5); // Mon Nov 30 through Fri Dec 4
+
+  // 6. Paired day-time segments
+  const paired = parseNaturalLanguageSchedule(
+    'Biology lab due next Sunday, remind me on Friday at 10 AM and Saturday at 6 PM',
+    ref
+  );
+  assert.equal(paired.dueDate, '2026-12-06');
+  assert.equal(paired.checkpoints.length, 2);
+  assert.equal(new Date(paired.checkpoints[0].scheduledAt).getHours(), 10);
+  assert.equal(new Date(paired.checkpoints[1].scheduledAt).getHours(), 18);
+
+  // 7. Reminder-first with trailing due date does not add due date to reminder checkpoints
+  const rfDue = parseNaturalLanguageSchedule(
+    'Remind me on Friday and Saturday at 10 AM for my Biology lab due Sunday',
+    ref
+  );
+  assert.equal(rfDue.dueDate, '2026-12-06');
+  assert.equal(rfDue.checkpoints.length, 2);
 });
