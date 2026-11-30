@@ -46,6 +46,7 @@ import { CheckpointsView } from './components/CheckpointsView';
 import { TemplatesView } from './components/TemplatesView';
 import { AlarmModal } from './components/AlarmModal';
 import { SettingsModal } from './components/SettingsModal';
+import { VoiceDictationModal } from './components/VoiceDictationModal';
 
 const STORAGE_KEY = 'studyalarm_ai_state_v1';
 
@@ -92,6 +93,7 @@ export default function App() {
   const [alarmSoundPlaying, setAlarmSoundPlaying] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isVoiceModalOpen, setIsVoiceModalOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [isParsing, setIsParsing] = useState(false);
@@ -765,6 +767,7 @@ export default function App() {
             parseError={parseError}
             onDismissError={() => setParseError(null)}
             lastCreatedNotice={lastCreatedNotice}
+            onOpenVoiceModal={() => setIsVoiceModalOpen(true)}
           />
 
           <MissedAlarmsBanner
@@ -1140,6 +1143,12 @@ export default function App() {
         onExportIcs={handleExportIcs}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
+      />
+
+      <VoiceDictationModal
+        isOpen={isVoiceModalOpen}
+        onClose={() => setIsVoiceModalOpen(false)}
+        onConfirmSchedule={(parsed) => commitParsedSchedule(parsed)}
       />
     </div>
     </MotionConfig>
